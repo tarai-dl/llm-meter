@@ -7,14 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-02
+
 ### Added
+- Resumable `ingest --resume` file imports with transactional byte-offset checkpoints
+- Automatic checkpoint reset after log rotation or truncation
+- `docs/ingest.md` with cron examples and ingestion-mode guidance
 - `py.typed` marker for downstream type checker support
 - `SECURITY.md` with vulnerability reporting policy
 
 ### Changed
 - YAML error messages now include line numbers for easier debugging
+- A resumable import with no new complete lines is a successful no-op
 
 ### Fixed
+- `report --limit` applies the same recent-entry window to hourly trends
+- Restore `OpenAI-compatible` wording in package metadata
 - Graceful shutdown for `serve` and `export-prometheus` via SIGTERM/SIGINT
 - Bearer token comparison uses constant-time `hmac.compare_digest`
 - Webhook delivery catches all network exceptions, preventing cron alert crashes

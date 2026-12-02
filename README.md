@@ -48,6 +48,7 @@ LLM Meter starts with the boring, reliable source of truth: your gateway access 
 - Output human-readable text or JSON.
 - Works locally, in Docker, or in CI.
 - YAML config for long-running deployments.
+- Resumable file ingestion for idempotent cron and batch imports.
 - Database retention pruning for small VPS disks.
 - Token and estimated cost analytics from JSON gateway logs.
 - Safe-by-default examples: log short auth prefixes, never full API keys.
@@ -79,12 +80,15 @@ Persist to SQLite and report historical trends:
 ```bash
 python3 -m llm_meter ingest /var/log/nginx/llm-gateway-access.log --db llm-meter.db
 python3 -m llm_meter ingest /var/log/nginx/llm-gateway-access.log --db llm-meter.db --follow
+python3 -m llm_meter ingest /var/log/nginx/llm-gateway-access.log --db llm-meter.db --resume
 python3 -m llm_meter report --db llm-meter.db
 python3 -m llm_meter report --db llm-meter.db --json
 python3 -m llm_meter serve --db llm-meter.db --host 127.0.0.1 --port 8765
 python3 -m llm_meter export-prometheus --db llm-meter.db --host 127.0.0.1 --port 9108
 python3 -m llm_meter prune --db llm-meter.db --keep-days 30
 ```
+
+Use `--follow` for a continuously running process. For repeated cron or batch imports, `--resume` saves a per-file byte offset in SQLite and only consumes newly completed lines, so rerunning the same command does not duplicate requests. File truncation and rotation are detected automatically. See [resumable ingestion](docs/ingest.md) for cron examples and checkpoint semantics.
 
 Analyze only recent lines:
 
@@ -347,6 +351,7 @@ Full example: [docs/nginx.md](docs/nginx.md)
 Gateway presets:
 
 - [Demo pack walkthrough](docs/demo.md)
+- [Continuous and resumable ingestion](docs/ingest.md)
 - [LiteLLM / OneAPI / NewAPI / LocalAI / Ollama / CLIProxyAPI](docs/gateway-presets.md)
 - [systemd deployment examples](docs/systemd.md)
 
@@ -377,6 +382,7 @@ Gateway presets:
 - [x] YAML config file
 - [x] Configurable alert rules
 - [x] SQLite retention pruning
+- [x] Resumable file ingestion with transactional checkpoints
 - [x] Token / cost analytics from JSON logs
 - [x] Budget alert rules for cost and token usage
 - [x] Demo data + static report generator

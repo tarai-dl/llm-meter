@@ -42,6 +42,7 @@ LLM Meter 从最可靠也最容易拿到的数据开始：访问日志。
 - 输出文本报告和 JSON 报告。
 - 持久化到 SQLite，支持历史趋势。
 - `--follow` 模式持续跟踪日志写入。
+- `--resume` 断点续传导入，适合 cron / 批量任务且避免重复计数。
 - 内置 Web Dashboard。
 - Prometheus `/metrics` exporter。
 - Webhook / cron 告警。
@@ -79,6 +80,14 @@ python3 -m llm_meter report --db llm-meter.db
 ```bash
 python3 -m llm_meter ingest /var/log/nginx/llm-gateway-access.log --db llm-meter.db --follow
 ```
+
+使用 cron 或重复批量导入时，改用 `--resume`：
+
+```bash
+python3 -m llm_meter ingest /var/log/nginx/llm-gateway-access.log --db llm-meter.db --resume
+```
+
+它会在同一个 SQLite 数据库里按文件保存字节偏移，每次只处理新增且已经完整的日志行，重复执行不会重复计数；检测到文件轮转或截断时会自动从新文件头开始，同时保留已有历史数据。详细语义和 cron 示例见 [断点续传导入文档](docs/ingest.md)。
 
 启动 Dashboard：
 
@@ -284,6 +293,7 @@ deploy/systemd/
 - [x] YAML 配置文件
 - [x] 自定义告警规则
 - [x] SQLite 数据保留清理
+- [x] 带事务检查点的断点续传文件导入
 - [x] JSON 日志 Token / 成本分析
 - [x] 成本和 Token 预算告警规则
 - [x] Demo 数据和静态报告生成器

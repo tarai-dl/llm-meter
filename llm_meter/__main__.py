@@ -17,7 +17,7 @@ from .demo import create_demo
 from .doctor import format_doctor_text, run_doctor
 from .markdown import render_markdown_report
 from .prometheus import serve_prometheus
-from .storage import hourly_counts, ingest_lines, prune_db, report_from_db
+from .storage import hourly_counts, ingest_file, ingest_lines, prune_db, report_from_db
 from .tail import follow_file
 
 
@@ -48,17 +48,30 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         print("no lines parsed", file=sys.stderr)
         return 1
     return 0
-    return 0
 
 
 def cmd_ingest(args: argparse.Namespace) -> int:
-    source = follow_file(args.path, interval=args.interval, from_end=not args.from_start, max_line_length=args.max_line_length) if args.follow else iter_input(args.path)
-    result = ingest_lines(source, args.db, batch_size=args.batch_size)
+    if args.resume:
+        if args.follow or args.path == "-":
+            raise SystemExit("ingest --resume requires a regular file and cannot be combined with --follow or stdin")
+        result = ingest_file(
+            args.path,
+            args.db,
+            batch_size=args.batch_size,
+            max_line_length=args.max_line_length,
+        )
+    else:
+        source = follow_file(args.path, interval=args.interval, from_end=not args.from_start, max_line_length=args.max_line_length) if args.follow else iter_input(args.path)
+        result = ingest_lines(source, args.db, batch_size=args.batch_size)
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:
         print(f"Inserted {result['inserted']} entries into {args.db} ({result['failed']} failed lines)")
+        if args.resume:
+            print(f"Source offset: {result['start_offset']} -> {result['offset']}")
     if not result["inserted"]:
+        if args.resume and not result["parsed"] and not result["failed"]:
+            return 0
         print("no entries inserted", file=sys.stderr)
         return 1
     return 0
@@ -68,11 +81,11 @@ def cmd_report(args: argparse.Namespace) -> int:
     report = report_from_db(args.db, limit=args.limit)
     if args.json:
         payload = report.to_dict(top=args.top)
-        payload["hourly"] = hourly_counts(args.db)
+        payload["hourly"] = hourly_counts(args.db, limit=args.limit)
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
         print(format_text(report, top=args.top))
-        hourly = hourly_counts(args.db)
+        hourly = hourly_counts(args.db, limit=args.limit)
         if hourly:
             print("\nHourly trend:")
             for row in hourly[-24:]:
@@ -227,10 +240,11 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.add_argument("--db", required=True, help="SQLite database path")
     ingest.add_argument("--json", action="store_true", help="emit JSON")
     ingest.add_argument("--follow", "-f", action="store_true", help="keep ingesting appended lines, like tail -f")
+    ingest.add_argument("--resume", action="store_true", help="only ingest new complete lines using a SQLite byte-offset checkpoint")
     ingest.add_argument("--from-start", action="store_true", help="with --follow, ingest existing lines before following")
     ingest.add_argument("--interval", type=float, default=1.0, help="poll interval for --follow")
     ingest.add_argument("--batch-size", type=int, default=1000, help="SQLite insert batch size")
-    ingest.add_argument("--max-line-length", type=int, default=1048576, help="max bytes per log line (default 1 MiB)")
+    ingest.add_argument("--max-line-length", type=int, default=1048576, help="max bytes per log line for --follow/--resume (default 1 MiB)")
     ingest.set_defaults(func=cmd_ingest)
 
     report = sub.add_parser("report", help="report from a SQLite database")

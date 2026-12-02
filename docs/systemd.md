@@ -1,6 +1,6 @@
 # systemd deployment
 
-This directory provides example units for running LLM Meter continuously on a VPS:
+This directory provides example units for running LLM Meter continuously on a VPS. If you prefer periodic cron/timer imports instead of a persistent follower, see [resumable ingestion](ingest.md).
 
 - `llm-meter-ingest.service` — follows an Nginx access log and writes to SQLite
 - `llm-meter-dashboard.service` — serves the local web dashboard

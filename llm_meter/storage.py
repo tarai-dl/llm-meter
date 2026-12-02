@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import sqlite3
+import stat
 from typing import Iterable
 
 from .analyzer import Report, add_entry
@@ -28,6 +30,13 @@ CREATE INDEX IF NOT EXISTS idx_entries_ts ON entries(ts);
 CREATE INDEX IF NOT EXISTS idx_entries_ip ON entries(ip);
 CREATE INDEX IF NOT EXISTS idx_entries_status ON entries(status);
 CREATE INDEX IF NOT EXISTS idx_entries_host ON entries(host);
+CREATE TABLE IF NOT EXISTS ingest_sources (
+    source TEXT PRIMARY KEY,
+    device INTEGER NOT NULL,
+    inode INTEGER NOT NULL,
+    byte_offset INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 MIGRATIONS = {
@@ -58,6 +67,35 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 conn.execute(sql)
 
 
+def _insert_batch(conn: sqlite3.Connection, rows: list[tuple], source_state: tuple | None = None) -> None:
+    """Insert a batch and optionally save its source offset in one transaction."""
+    with conn:
+        if rows:
+            conn.executemany(
+                """
+                INSERT INTO entries (
+                    ts, ip, host, method, path, status, body_bytes, auth_prefix,
+                    request_time, upstream_response_time, model, prompt_tokens,
+                    completion_tokens, total_tokens, cost_usd, raw
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+        if source_state is not None:
+            conn.execute(
+                """
+                INSERT INTO ingest_sources (source, device, inode, byte_offset, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(source) DO UPDATE SET
+                    device = excluded.device,
+                    inode = excluded.inode,
+                    byte_offset = excluded.byte_offset,
+                    updated_at = excluded.updated_at
+                """,
+                source_state,
+            )
+
+
 def ingest_lines(lines: Iterable[str], db_path: str | Path, batch_size: int = 1000) -> dict:
     conn = connect(db_path)
     parsed = 0
@@ -69,17 +107,7 @@ def ingest_lines(lines: Iterable[str], db_path: str | Path, batch_size: int = 10
         nonlocal inserted, rows
         if not rows:
             return
-        with conn:
-            conn.executemany(
-                """
-                INSERT INTO entries (
-                    ts, ip, host, method, path, status, body_bytes, auth_prefix,
-                    request_time, upstream_response_time, model, prompt_tokens,
-                    completion_tokens, total_tokens, cost_usd, raw
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows,
-            )
+        _insert_batch(conn, rows)
         inserted += len(rows)
         rows = []
 
@@ -98,6 +126,112 @@ def ingest_lines(lines: Iterable[str], db_path: str | Path, batch_size: int = 10
         conn.close()
 
     return {"parsed": parsed, "failed": failed, "inserted": inserted}
+
+
+def ingest_file(
+    path: str | Path,
+    db_path: str | Path,
+    batch_size: int = 1000,
+    max_line_length: int = 1024 * 1024,
+) -> dict:
+    """Resume a regular file import using a transactional byte-offset checkpoint.
+
+    Only complete newline-terminated lines are consumed. A changed inode or a
+    truncated file resets the offset to zero while preserving existing history.
+    """
+    if batch_size <= 0:
+        raise ValueError("batch_size must be greater than 0")
+    if max_line_length <= 0:
+        raise ValueError("max_line_length must be greater than 0")
+
+    source = str(Path(path).resolve())
+    parsed = 0
+    failed = 0
+    inserted = 0
+    rows: list[tuple] = []
+
+    with Path(source).open("rb") as handle:
+        file_stat = os.fstat(handle.fileno())
+        if not stat.S_ISREG(file_stat.st_mode):
+            raise ValueError("resumable ingest requires a regular file")
+
+        conn = connect(db_path)
+        try:
+            previous = conn.execute(
+                "SELECT device, inode, byte_offset FROM ingest_sources WHERE source = ?",
+                (source,),
+            ).fetchone()
+            start_offset = 0
+            reset = False
+            if previous is not None:
+                same_file = previous["device"] == file_stat.st_dev and previous["inode"] == file_stat.st_ino
+                if same_file and 0 <= previous["byte_offset"] <= file_stat.st_size:
+                    start_offset = previous["byte_offset"]
+                else:
+                    reset = True
+
+            end_offset = start_offset
+            handle.seek(start_offset)
+
+            def flush(offset: int) -> None:
+                nonlocal inserted, rows
+                state = (
+                    source,
+                    file_stat.st_dev,
+                    file_stat.st_ino,
+                    offset,
+                    datetime.now(timezone.utc).isoformat(),
+                )
+                _insert_batch(conn, rows, state)
+                inserted += len(rows)
+                rows = []
+
+            while True:
+                line_start = handle.tell()
+                raw_line = handle.readline(max_line_length + 1)
+                if not raw_line:
+                    break
+
+                too_long = len(raw_line) > max_line_length
+                while too_long and not raw_line.endswith(b"\n"):
+                    chunk = handle.readline(max_line_length + 1)
+                    if not chunk:
+                        break
+                    raw_line = chunk
+
+                if not raw_line.endswith(b"\n"):
+                    # Keep a partial final line for the next invocation.
+                    end_offset = line_start
+                    break
+
+                end_offset = handle.tell()
+                if too_long:
+                    failed += 1
+                else:
+                    entry = parse_line(raw_line.decode("utf-8", errors="replace"))
+                    if entry:
+                        parsed += 1
+                        rows.append(_entry_to_row(entry))
+                    else:
+                        failed += 1
+
+                if len(rows) >= batch_size:
+                    flush(end_offset)
+
+            # Advance past invalid lines too, even when there are no rows to insert.
+            flush(end_offset)
+        finally:
+            conn.close()
+
+    return {
+        "parsed": parsed,
+        "failed": failed,
+        "inserted": inserted,
+        "source": source,
+        "start_offset": start_offset,
+        "offset": end_offset,
+        "reset": reset,
+    }
 
 
 def _entry_to_row(entry: LogEntry) -> tuple:
