@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Resumable `ingest --resume` file imports with transactional byte-offset checkpoints
 - Automatic checkpoint reset after log rotation or truncation
-- `docs/ingest.md` with cron examples and ingestion-mode guidance
+- `docs/ingest.md` with cron examples, ingestion-mode guidance, and documented best-effort limits for `copytruncate` rotation
 - `py.typed` marker for downstream type checker support
 - `SECURITY.md` with vulnerability reporting policy
 

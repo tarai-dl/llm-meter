@@ -43,8 +43,18 @@ Adjust the executable paths for your installation. Do not run concurrent `--resu
 - Checkpoints are keyed by the absolute source path, so one database can track multiple gateway logs.
 - Only newline-terminated lines are consumed. A partial final line remains unconsumed until the writer completes it.
 - Invalid and overlong complete lines count as `failed` and are skipped. Use `--max-line-length` to change the 1 MiB per-line limit.
-- A changed inode/device (normal log rotation) or a file smaller than its saved offset (truncation) resets reading to byte zero. Existing database history is preserved.
+- A changed inode/device (normal rename-style log rotation) or a file smaller than its saved offset (truncation) resets reading to byte zero. Existing database history is preserved.
 - Moving or deleting the database also removes its checkpoints. Reusing a fresh database can therefore import the file again.
+
+## Known limitations
+
+Resumable ingestion is **best-effort**, not lossless audit-grade shipping:
+
+- **`copytruncate` rotation can lose lines.** If a rotation tool copies the file and truncates it in place (same inode), and the file regrows past the old saved offset before the next `--resume` run, the regrowth is indistinguishable from normal appends and the beginning of the fresh file is skipped. Prefer rename-style rotation (the common `logrotate` default), or run `--resume` frequently (e.g. every minute) so truncation is detected while the file is still small.
+- **The rotated-away tail is not read.** Lines appended to the old file after the last run but before rotation are only readable from the rotated file, which `--resume` does not scan. A long-running `--follow` service is the better choice when near-real-time, minimal-loss ingestion matters.
+- **Concurrent importers are unsupported.** Use `flock` (see the cron example) so two processes cannot race on the same source and database.
+
+These limitations apply to `--resume` only; `--follow` tracks a live file descriptor and is unaffected while it stays running.
 
 `--resume` requires a regular file and cannot be combined with stdin or `--follow`. Avoid mixing one-off, `--follow`, and `--resume` imports of the same content unless duplicate historical entries are intended; one-off and follow modes do not update resumable checkpoints.
 
